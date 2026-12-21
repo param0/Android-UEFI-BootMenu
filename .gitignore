@@ -1,0 +1,7 @@
+edk2/
+pkgroot/
+Build/
+BootMenu.efi
+*.zip
+__pycache__/
+*.pyc

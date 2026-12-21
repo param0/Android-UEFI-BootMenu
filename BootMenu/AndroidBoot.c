@@ -770,7 +770,7 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
       AsciiStrCatS (BcExtra, sizeof (BcExtra), "\n");
     }
 
-    // Добавляем только отсутствующие в vendor_boot ключи (дубликат с '=' ломает xbc_init!)
+    // Добавляем только отсутствующие в vendor_boot универсальные GKI-ключи (дубликат с '=' ломает xbc_init!)
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.hardware",              "qcom");
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.bootdevice",            "1d84000.ufshc");
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.boot_devices",          "soc/1d84000.ufshc");
@@ -782,15 +782,9 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.keymaster",             "1");
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.baseband",              "msm");
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.console",               "0");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.avb_version",           "1.4");
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.hardware.cpu.pagesize", "4096");
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.load_modules_parallel", "true");
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.memcg",                 "1");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.serialno",              "320143790491");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.dtb_idx",               "1");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.dtbo_idx",              "3");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.emmcid",                "79ca2e95");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.product.vendor.sku",    "pineapple");
     AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.force_normal_boot",     "0");
     if (IsRecovery) {
       AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.mode",                "recovery");
@@ -799,8 +793,6 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
       AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.vbmeta.device_state",        "unlocked");
       AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.vbmeta.hash_alg",            "sha256");
       AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.vbmeta.invalidate_on_error", "yes");
-      AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.vendor.qspa.modem",          "enabled");
-      AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.vendor.qspa.nav",            "enabled");
     }
 
     if (VendorBcStr != NULL) { FreePool (VendorBcStr); }

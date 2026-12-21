@@ -49,7 +49,8 @@
    ├── BOOT/BOOTAA64.EFI         # Универсальный BootMenu
    ├── bootmenu/
    │   ├── settings.conf         # Опционально: device = ..., soc = ...
-   │   └── device.dtb            # DTB устройства (для прямого запуска Android boot.img)
+   │   ├── device.dtb            # DTB устройства (для прямого запуска Android boot.img)
+   │   └── bootconfig.txt        # Опционально: дамп /proc/bootconfig из Android (модель, серийник, Mi Cam)
    ├── android/boot.img          # Образ boot.img вашего Android ROM
    ├── recovery/recovery.img     # Образ кастомного Recovery
    └── linux/grubaa64.efi        # Загрузчик Linux (Arch ARM / postmarketOS / etc.)

@@ -49,7 +49,8 @@ Zero SoC lock-in, zero proprietary Qualcomm blobs required to build. Drop **`BOO
    ├── BOOT/BOOTAA64.EFI         # Universal BootMenu binary
    ├── bootmenu/
    │   ├── settings.conf         # Optional: device = ..., soc = ..., lang = ru/en/zh
-   │   └── device.dtb            # Optional: device DTB for direct Android boot.img launch
+   │   ├── device.dtb            # Optional: device DTB for direct Android boot.img launch
+   │   └── bootconfig.txt        # Optional: ABL bootconfig (serialno, hwname, sku — fixes "Unknown" model / Mi Cam)
    ├── android/boot.img          # Your Android ROM boot.img
    ├── recovery/recovery.img     # Your custom Recovery image
    └── linux/grubaa64.efi        # Arch Linux / postmarketOS / etc.

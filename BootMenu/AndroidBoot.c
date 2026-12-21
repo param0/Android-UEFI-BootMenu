@@ -393,16 +393,102 @@ STATIC EFI_STATUS MaybeDecompressGzipKernel (IN CONST UINT8 *In, IN UINTN InLen,
   return EFI_SUCCESS;
 }
 
+STATIC BOOLEAN KeyPresentInBc (IN CONST CHAR8 *Buf, IN CONST CHAR8 *Key, IN UINTN KeyLen)
+{
+  CONST CHAR8 *P = Buf;
+  if (Buf == NULL || Key == NULL || KeyLen == 0) { return FALSE; }
+  while (*P != '\0') {
+    while (*P == ' ' || *P == '\t' || *P == '\r' || *P == '\n') { P++; }
+    if (*P == '\0') { break; }
+    if (AsciiStrnCmp (P, Key, KeyLen) == 0) {
+      CONST CHAR8 *After = P + KeyLen;
+      while (*After == ' ' || *After == '\t') { After++; }
+      if (*After == '=' || *After == ':') { return TRUE; }
+    }
+    while (*P != '\0' && *P != '\n') { P++; }
+  }
+  return FALSE;
+}
+
 STATIC VOID AppendBcIfMissing (IN OUT CHAR8 *Dst, IN UINTN DstMax,
                                IN CONST CHAR8 *Existing,
                                IN CONST CHAR8 *Key, IN CONST CHAR8 *Val)
 {
   CHAR8 Line[160];
-  if (Existing != NULL && AsciiStrStr (Existing, Key) != NULL) {
+  UINTN KeyLen = AsciiStrLen (Key);
+  if (KeyPresentInBc (Existing, Key, KeyLen) || KeyPresentInBc (Dst, Key, KeyLen)) {
     return;
   }
   AsciiSPrint (Line, sizeof (Line), "%a = \"%a\"\n", Key, Val);
-  AsciiStrCatS (Dst, DstMax, Line);
+  if (AsciiStrLen (Dst) + AsciiStrLen (Line) + 1 < DstMax) {
+    AsciiStrCatS (Dst, DstMax, Line);
+  }
+}
+
+STATIC VOID MergeUserBootconfig (IN OUT CHAR8 *Dst, IN UINTN DstMax,
+                                 IN CONST CHAR8 *Existing,
+                                 IN CONST CHAR8 *UserBuf, IN UINTN UserLen)
+{
+  UINTN Pos = 0;
+  if (UserBuf == NULL || UserLen == 0) { return; }
+
+  while (Pos < UserLen) {
+    UINTN LineStart = Pos;
+    UINTN LineEnd, KStart, KEnd, KLen;
+    CHAR8 Key[128];
+    CHAR8 Line[384];
+
+    while (Pos < UserLen && UserBuf[Pos] != '\n') { Pos++; }
+    LineEnd = Pos;
+    if (Pos < UserLen && UserBuf[Pos] == '\n') { Pos++; }
+
+    while (LineStart < LineEnd &&
+           (UserBuf[LineStart] == ' ' || UserBuf[LineStart] == '\t' || UserBuf[LineStart] == '\r'))
+    {
+      LineStart++;
+    }
+    while (LineEnd > LineStart &&
+           (UserBuf[LineEnd - 1] == ' ' || UserBuf[LineEnd - 1] == '\t' || UserBuf[LineEnd - 1] == '\r'))
+    {
+      LineEnd--;
+    }
+    if (LineStart >= LineEnd || UserBuf[LineStart] == '#') { continue; }
+
+    // Ищем '=' в строке
+    KStart = LineStart;
+    KEnd   = LineStart;
+    while (KEnd < LineEnd && UserBuf[KEnd] != '=') { KEnd++; }
+    if (KEnd >= LineEnd) { continue; }
+    while (KEnd > KStart && (UserBuf[KEnd - 1] == ' ' || UserBuf[KEnd - 1] == '\t')) { KEnd--; }
+    KLen = KEnd - KStart;
+    if (KLen == 0 || KLen >= sizeof (Key)) { continue; }
+
+    CopyMem (Key, UserBuf + KStart, KLen);
+    Key[KLen] = '\0';
+
+    // slot_suffix и mode BootMenu выставляет сам (под нужный слот и Normal/Recovery)
+    if (AsciiStrCmp (Key, "androidboot.slot_suffix") == 0 ||
+        AsciiStrCmp (Key, "androidboot.mode") == 0)
+    {
+      continue;
+    }
+
+    // Не дублируем ключи из vendor_boot или уже добавленные (иначе xbc_init вернёт -EEXIST!)
+    if (KeyPresentInBc (Existing, Key, KLen) || KeyPresentInBc (Dst, Key, KLen)) {
+      continue;
+    }
+
+    {
+      UINTN RawLen = LineEnd - LineStart;
+      if (RawLen + 2 >= sizeof (Line)) { continue; }
+      CopyMem (Line, UserBuf + LineStart, RawLen);
+      Line[RawLen]     = '\n';
+      Line[RawLen + 1] = '\0';
+      if (AsciiStrLen (Dst) + RawLen + 2 < DstMax) {
+        AsciiStrCatS (Dst, DstMax, Line);
+      }
+    }
+  }
 }
 
 // ------------------------------------------------------------------ Основная функция запуска
@@ -845,15 +931,24 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
     CopyMem ((VOID *)(UINTN)KernelEntry, KernelSrc, KernelSrcSize);
   }
 
-  // 6. Собираем единый initrd: vendor_ramdisk (4B-aligned) + main_ramdisk (4B-aligned) + bootconfig + trailer (20 байт)
+  // 6. Собираем единый initrd: vendor_ramdisk (встык) + main_ramdisk + bootconfig + trailer (20 байт)
   RenderBootStatus (C, Cfg, IsRecovery ? L"Booting Recovery" : L"Booting Android",
                     L"Assembling initrd + bootconfig ...", FALSE);
   {
     CHAR8  SlotA[4];
     CHAR8 *VendorBcStr = NULL;
-    CHAR8  BcExtra[1536];
+    UINTN  BcExtraMax  = 8192;
+    CHAR8 *BcExtra     = AllocateZeroPool (BcExtraMax);
+    UINT8 *UserBcBuf   = NULL;
+    UINTN  UserBcSize  = 0, UserBcPages = 0;
     UINTN  BcExtraLen, BcRawLen, BcPadLen, Off = 0, i;
     UINT32 Csum = 0;
+
+    if (BcExtra == NULL) {
+      UnicodeSPrint (Msg, sizeof (Msg), L"Out of memory for bootconfig");
+      Status = EFI_OUT_OF_RESOURCES;
+      goto Fail;
+    }
 
     SlotA[0] = (CHAR8)Slot[0];
     SlotA[1] = (CHAR8)Slot[1];
@@ -869,32 +964,43 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
 
     BcExtra[0] = '\0';
     if (VendorBcSize > 0 && VendorBc[VendorBcSize - 1] != '\n') {
-      AsciiStrCatS (BcExtra, sizeof (BcExtra), "\n");
+      AsciiStrCatS (BcExtra, BcExtraMax, "\n");
     }
 
-    // Добавляем только отсутствующие в vendor_boot универсальные GKI-ключи (дубликат с '=' ломает xbc_init!)
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.hardware",              "qcom");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.bootdevice",            "1d84000.ufshc");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.boot_devices",          "soc/1d84000.ufshc");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.usbcontroller",         "a600000.dwc3");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.slot_suffix",           SlotA);
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.verifiedbootstate",     "orange");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.dynamic_partitions",    "true");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.fstab_suffix",          "default");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.keymaster",             "1");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.baseband",              "msm");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.console",               "0");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.hardware.cpu.pagesize", "4096");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.load_modules_parallel", "true");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.memcg",                 "1");
-    AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.force_normal_boot",     "0");
+    // Пользовательский bootconfig с ESP (\EFI\bootmenu\bootconfig.txt или \EFI\android\bootconfig.txt)
+    // Позволяет сохранить все ABL-параметры устройства (serialno, hwname, hwc, sku, board_id и т.д.):
+    // достаточно один раз выполнить в Android: adb shell cat /proc/bootconfig > bootconfig.txt
+    if (!EFI_ERROR (ReadEspFilePages (L"\\EFI\\bootmenu\\bootconfig.txt", (VOID **)&UserBcBuf, &UserBcSize, &UserBcPages)) ||
+        !EFI_ERROR (ReadEspFilePages (L"\\EFI\\android\\bootconfig.txt", (VOID **)&UserBcBuf, &UserBcSize, &UserBcPages)))
+    {
+      MergeUserBootconfig (BcExtra, BcExtraMax, VendorBcStr, (CONST CHAR8 *)UserBcBuf, UserBcSize);
+      gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)UserBcBuf, UserBcPages);
+      UserBcBuf = NULL;
+    }
+
+    // Добавляем только отсутствующие в vendor_boot и bootconfig.txt универсальные GKI-ключи
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.hardware",              "qcom");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.bootdevice",            "1d84000.ufshc");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.boot_devices",          "soc/1d84000.ufshc");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.usbcontroller",         "a600000.dwc3");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.slot_suffix",           SlotA);
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.verifiedbootstate",     "orange");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.dynamic_partitions",    "true");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.fstab_suffix",          "default");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.keymaster",             "1");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.baseband",              "msm");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.console",               "0");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.hardware.cpu.pagesize", "4096");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.load_modules_parallel", "true");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.memcg",                 "1");
+    AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.force_normal_boot",     "0");
     if (IsRecovery) {
-      AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.mode",                "recovery");
+      AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.mode",                "recovery");
     } else {
-      AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.vbmeta.avb_version",         "1.0");
-      AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.vbmeta.device_state",        "unlocked");
-      AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.vbmeta.hash_alg",            "sha256");
-      AppendBcIfMissing (BcExtra, sizeof (BcExtra), VendorBcStr, "androidboot.vbmeta.invalidate_on_error", "yes");
+      AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.vbmeta.avb_version",         "1.0");
+      AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.vbmeta.device_state",        "unlocked");
+      AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.vbmeta.hash_alg",            "sha256");
+      AppendBcIfMissing (BcExtra, BcExtraMax, VendorBcStr, "androidboot.vbmeta.invalidate_on_error", "yes");
     }
 
     if (VendorBcStr != NULL) { FreePool (VendorBcStr); }
@@ -909,6 +1015,7 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
     InitrdTotalSize = VendorRdSize + MainRdSize + BcPadLen + 20;
     InitrdBuf = AllocLowPages (InitrdTotalSize, &InitrdPages);
     if (InitrdBuf == NULL) {
+      FreePool (BcExtra);
       UnicodeSPrint (Msg, sizeof (Msg), L"Out of memory for initrd (%u MB)", (UINT32)(InitrdTotalSize / (1024 * 1024)));
       Status = EFI_OUT_OF_RESOURCES;
       goto Fail;
@@ -938,6 +1045,7 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
       *(UINT32 *)(InitrdBuf + Off + 4) = Csum;
       CopyMem (InitrdBuf + Off + 8, "#BOOTCONFIG\n", 12);
     }
+    FreePool (BcExtra);
   }
 
   // 7. Загружаем DTB: сначала ESP \EFI\bootmenu\device.dtb -> \EFI\android\dtb -> системный FDT (Project Silicium)

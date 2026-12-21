@@ -37,8 +37,13 @@ Zero SoC lock-in, zero proprietary Qualcomm blobs required to build. Drop **`BOO
 
 ## Quick Install (Project Silicium / Mu-Qcom)
 
-1. Download **`BOOTAA64.EFI`** from [Releases](https://github.com/param0/Android-UEFI-BootMenu/releases) (or a ready device preset like `garnet-bootmenu-esp.zip` for **Redmi Note 13 Pro 5G**).
-2. Copy to your FAT32 ESP partition:
+1. Download **`Android-UEFI-BootMenu-v1.0.0.zip`** (all variants + ready presets + patch tool) or standalone **`BOOTAA64.EFI`** from [Releases](https://github.com/param0/Android-UEFI-BootMenu/releases).
+2. Inside the ZIP, pick your folder:
+   - `universal/` — works on **any** ARM64 Project Silicium / Mu-Qcom / EDK2 device (auto-detects device from SMBIOS).
+   - `garnet/` — **Redmi Note 13 Pro 5G (`garnet` / SM7435)**: `EFI/` (`BOOTAA64.EFI`, `settings.conf`, `device.dtb`) + `Mu-garnet.img` (stock Project Silicium) + `Mu-garnet-2026-11.img` (patched `os_ver` for Android 17 / `2026-11` KeyMint).
+   - `cerro/` — **Nubia Z60 Ultra (`cerro` / SM8650)** preset (for native GT9916 touch + signed `boot-uefi-cerro.img`, see [Nubia-Z60-Ultra-UEFI](https://github.com/param0/Nubia-Z60-Ultra-UEFI)).
+   - `tools/patch-uefi-osver.py` — patch `os_ver` (Android version + security patch month) into any `Mu-<device>.img` for KeyMint compatibility without Linux or EDK2.
+3. Copy `EFI/` to your FAT32 ESP partition:
    ```text
    /EFI/
    ├── BOOT/BOOTAA64.EFI         # Universal BootMenu binary
@@ -49,7 +54,12 @@ Zero SoC lock-in, zero proprietary Qualcomm blobs required to build. Drop **`BOO
    ├── recovery/recovery.img     # Your custom Recovery image
    └── linux/grubaa64.efi        # Arch Linux / postmarketOS / etc.
    ```
-3. Boot your device's Project Silicium image (e.g. `Mu-garnet.img`) — UEFI automatically launches `\EFI\BOOT\BOOTAA64.EFI`.
+4. Boot or flash your device's Project Silicium image (e.g. `Mu-garnet-2026-11.img`) — UEFI automatically launches `\EFI\BOOT\BOOTAA64.EFI`.
+
+> **Android KeyMint / security patch sync (any device):**
+> ```bash
+> python3 tools/patch-uefi-osver.py --uefi Mu-garnet.img --boot android_boot.img -o Mu-garnet-patched.img
+> ```
 
 ---
 

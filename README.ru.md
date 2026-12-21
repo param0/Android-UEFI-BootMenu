@@ -35,21 +35,31 @@
 
 ---
 
-## Быстрая установка (на примере Redmi Note 13 Pro 5G / `Mu-garnet.img`)
+## Быстрая установка (универсальный архив + готовые пресеты)
 
-1. Скачайте **`garnet-bootmenu-esp.zip`** (или универсальный **`BOOTAA64.EFI`**) из [Релизов](https://github.com/param0/Android-UEFI-BootMenu/releases).
-2. Распакуйте папку `EFI/` в корень вашего FAT32-раздела ESP:
+1. Скачайте **`Android-UEFI-BootMenu-v1.0.0.zip`** (все варианты, пресеты и утилита патчинга) или отдельный **`BOOTAA64.EFI`** из [Релизов](https://github.com/param0/Android-UEFI-BootMenu/releases).
+2. Выберите нужную папку внутри архива:
+   - `universal/` — для **любого** ARM64-устройства с Project Silicium / Mu-Qcom / EDK2 (автоопределение модели из SMBIOS).
+   - `garnet/` — **Redmi Note 13 Pro 5G (`garnet` / SM7435)**: готовый `EFI/` (`BOOTAA64.EFI`, `settings.conf`, `device.dtb`) + `Mu-garnet.img` (оригинал Project Silicium) + `Mu-garnet-2026-11.img` (с патчем `os_ver` под Android 17 / `2026-11` для TrustZone KeyMint).
+   - `cerro/` — пресет для **Nubia Z60 Ultra (`cerro` / SM8650)** (полный образ с нативным тачем GT9916 и подписями AVB — в [Nubia-Z60-Ultra-UEFI](https://github.com/param0/Nubia-Z60-Ultra-UEFI)).
+   - `tools/patch-uefi-osver.py` — универсальный скрипт для патча даты безопасности (`os_ver`) в любой `Mu-<device>.img` без Linux и пересборки EDK2.
+3. Скопируйте папку `EFI/` в корень вашего FAT32-раздела ESP:
    ```text
    /EFI/
    ├── BOOT/BOOTAA64.EFI         # Универсальный BootMenu
    ├── bootmenu/
-   │   ├── settings.conf         # device = Redmi Note 13 Pro 5G, soc = SM7435
+   │   ├── settings.conf         # Опционально: device = ..., soc = ...
    │   └── device.dtb            # DTB устройства (для прямого запуска Android boot.img)
    ├── android/boot.img          # Образ boot.img вашего Android ROM
    ├── recovery/recovery.img     # Образ кастомного Recovery
    └── linux/grubaa64.efi        # Загрузчик Linux (Arch ARM / postmarketOS / etc.)
    ```
-3. Запустите ваш образ Project Silicium (`Mu-garnet.img`) — UEFI автоматически откроет `\EFI\BOOT\BOOTAA64.EFI`.
+4. Запустите или прошейте образ Project Silicium (`Mu-garnet-2026-11.img` или свой `Mu-*.img`) — UEFI автоматически откроет `\EFI\BOOT\BOOTAA64.EFI`.
+
+> **Синхронизация даты патча Android (KeyMint) для любого устройства:**
+> ```bash
+> python3 tools/patch-uefi-osver.py --uefi Mu-garnet.img --boot android_boot.img -o Mu-garnet-patched.img
+> ```
 
 ---
 

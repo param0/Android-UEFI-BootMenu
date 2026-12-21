@@ -2,6 +2,8 @@ edk2/
 pkgroot/
 Build/
 BootMenu.efi
+garnet-ready/
 *.zip
+*.img
 __pycache__/
 *.pyc

@@ -493,11 +493,37 @@ STATIC VOID AutoSyncBootOsVer (IN CANVAS *C, IN MENU_CONFIG *Cfg,
   FreePool (Buf);
 }
 
+STATIC BOOLEAN IsAndroidBootPartition (IN CONST CHAR16 *PartName)
+{
+  EFI_BLOCK_IO_PROTOCOL *Blk = NULL;
+  UINT8                 *Hdr = NULL;
+  UINTN                  HdrPages = 0;
+  UINTN                  KOff = 0, KSize = 0, ROff = 0, RSize = 0;
+  BOOLEAN                Ok = FALSE;
+
+  if (EFI_ERROR (FindGptPartition (PartName, &Blk, NULL)) || Blk == NULL) {
+    return FALSE;
+  }
+  if (EFI_ERROR (ReadPartitionRange (Blk, 0, 4096, (VOID **)&Hdr, &HdrPages)) || Hdr == NULL) {
+    return FALSE;
+  }
+  // Реальное ядро Android >= 12 МБ (образы UEFI / Project Silicium обычно 1.5..10 МБ)
+  if (ParseAndroidBootHdr (Hdr, 4096, &KOff, &KSize, &ROff, &RSize, NULL, 0) &&
+      KSize >= 12 * 1024 * 1024)
+  {
+    Ok = TRUE;
+  }
+  gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)Hdr, HdrPages);
+  return Ok;
+}
+
 EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CONFIG *Cfg,
                              IN CONST CHAR16 *ImagePath, IN BOOLEAN IsRecovery)
 {
   EFI_STATUS             Status;
-  CONST CHAR16          *Slot = GetActiveSlotSuffix ();
+  CONST CHAR16          *ActiveSlot = GetActiveSlotSuffix ();
+  CONST CHAR16          *OtherSlot  = (StrCmp (ActiveSlot, L"_a") == 0) ? L"_b" : L"_a";
+  CONST CHAR16          *Slot       = ActiveSlot;
   CHAR16                 PartName[32];
   CHAR16                 Msg[160];
 
@@ -515,7 +541,7 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
   UINT8                 *KernelUncomp = NULL;
   UINTN                  KernelUncompPages = 0;
 
-  // Основной ramdisk (из EspImg или init_boot_<slot>)
+  // Основной ramdisk (из EspImg, boot_<slot> или init_boot_<slot>)
   UINT8                 *MainRd = NULL;
   UINTN                  MainRdSize = 0;
   UINT8                 *MainRdExtraBuf = NULL;
@@ -529,6 +555,7 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
   UINTN                  VendorRdSize = 0, VendorRdPages = 0;
   UINT8                 *VendorBc = NULL;
   UINTN                  VendorBcSize = 0, VendorBcPages = 0;
+  CHAR8                  VendorCmd[512];
 
   // Финальные буферы
   UINT8                 *KernelAlloc = NULL;
@@ -544,28 +571,93 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
   UINTN                  DtbBufSize = 0, DtbPages = 0;
 
   ZeroMem (ImgCmd, sizeof (ImgCmd));
+  ZeroMem (VendorCmd, sizeof (VendorCmd));
 
-  // 1. Читаем целевой образ с ESP
-  UnicodeSPrint (Msg, sizeof (Msg), L"Reading %s ...", ImagePath);
-  RenderBootStatus (C, Cfg, IsRecovery ? L"Booting Recovery" : L"Booting Android", Msg, FALSE);
+  // 1. Читаем целевой образ: либо файл с ESP, либо напрямую с раздела boot_a / boot_b
+  if (ImagePath != NULL && ImagePath[0] != L'\0') {
+    UnicodeSPrint (Msg, sizeof (Msg), L"Reading %s ...", ImagePath);
+    RenderBootStatus (C, Cfg, IsRecovery ? L"Booting Recovery" : L"Booting Android", Msg, FALSE);
 
-  Status = ReadEspFilePages (ImagePath, (VOID **)&EspImg, &EspImgSize, &EspImgPages);
-  if (EFI_ERROR (Status)) {
-    UnicodeSPrint (Msg, sizeof (Msg), L"Cannot read %s (%r)", ImagePath, Status);
-    goto Fail;
+    Status = ReadEspFilePages (ImagePath, (VOID **)&EspImg, &EspImgSize, &EspImgPages);
+    if (EFI_ERROR (Status)) {
+      UnicodeSPrint (Msg, sizeof (Msg), L"Cannot read %s (%r)", ImagePath, Status);
+      goto Fail;
+    }
+
+    if (!ParseAndroidBootHdr (EspImg, EspImgSize, &ImgKOff, &ImgKSize, &ImgROff, &ImgRSize, ImgCmd, sizeof (ImgCmd))) {
+      UnicodeSPrint (Msg, sizeof (Msg), L"Invalid ANDROID! header in %s", ImagePath);
+      Status = EFI_UNSUPPORTED;
+      goto Fail;
+    }
+
+    // Авто-проверка security patch level в boot_<slot> для TrustZone KeyMint
+    AutoSyncBootOsVer (C, Cfg, EspImg, EspImgSize, Slot);
+  } else {
+    // Прямой запуск Android с раздела boot_<slot> (без файла \EFI\android\boot.img на ESP):
+    // сначала проверяем соседний слот (например UEFI в boot_b, Android в boot_a),
+    // затем активный (если UEFI запущен временно через fastboot boot).
+    EFI_BLOCK_IO_PROTOCOL *BootBlk = NULL;
+    UINT8                 *BHdr = NULL;
+    UINTN                  BHdrPages = 0;
+    CHAR16                 OtherBoot[32], ActiveBoot[32];
+
+    UnicodeSPrint (OtherBoot,  sizeof (OtherBoot),  L"boot%s", OtherSlot);
+    UnicodeSPrint (ActiveBoot, sizeof (ActiveBoot), L"boot%s", ActiveSlot);
+
+    if (IsAndroidBootPartition (OtherBoot)) {
+      Slot = OtherSlot;
+    } else if (IsAndroidBootPartition (ActiveBoot)) {
+      Slot = ActiveSlot;
+    } else {
+      UnicodeSPrint (Msg, sizeof (Msg), L"No \\EFI\\android\\boot.img and no Android in boot_a/boot_b");
+      Status = EFI_NOT_FOUND;
+      goto Fail;
+    }
+
+    UnicodeSPrint (PartName, sizeof (PartName), L"boot%s", Slot);
+    UnicodeSPrint (Msg, sizeof (Msg), L"Reading Android from %s ...", PartName);
+    RenderBootStatus (C, Cfg, L"Booting Android", Msg, FALSE);
+
+    Status = FindGptPartition (PartName, &BootBlk, NULL);
+    if (EFI_ERROR (Status)) {
+      UnicodeSPrint (Msg, sizeof (Msg), L"Partition %s not found (%r)", PartName, Status);
+      goto Fail;
+    }
+    Status = ReadPartitionRange (BootBlk, 0, 4096, (VOID **)&BHdr, &BHdrPages);
+    if (EFI_ERROR (Status)) {
+      UnicodeSPrint (Msg, sizeof (Msg), L"Read %s header failed (%r)", PartName, Status);
+      goto Fail;
+    }
+    if (!ParseAndroidBootHdr (BHdr, 4096, &ImgKOff, &ImgKSize, &ImgROff, &ImgRSize, ImgCmd, sizeof (ImgCmd)) ||
+        ImgKSize == 0)
+    {
+      gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)BHdr, BHdrPages);
+      UnicodeSPrint (Msg, sizeof (Msg), L"Invalid Android header in %s", PartName);
+      Status = EFI_UNSUPPORTED;
+      goto Fail;
+    }
+    gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)BHdr, BHdrPages);
+
+    Status = ReadPartitionRange (BootBlk, ImgKOff, ImgKSize, (VOID **)&KernelExtraBuf, &KernelExtraPages);
+    if (EFI_ERROR (Status)) {
+      UnicodeSPrint (Msg, sizeof (Msg), L"Read %s kernel failed (%r)", PartName, Status);
+      goto Fail;
+    }
+    KernelSrc     = KernelExtraBuf;
+    KernelSrcSize = ImgKSize;
+
+    if (ImgRSize > 0) {
+      if (!EFI_ERROR (ReadPartitionRange (BootBlk, ImgROff, ImgRSize, (VOID **)&MainRdExtraBuf, &MainRdExtraPages))) {
+        MainRd     = MainRdExtraBuf;
+        MainRdSize = ImgRSize;
+      }
+    }
   }
-
-  if (!ParseAndroidBootHdr (EspImg, EspImgSize, &ImgKOff, &ImgKSize, &ImgROff, &ImgRSize, ImgCmd, sizeof (ImgCmd))) {
-    UnicodeSPrint (Msg, sizeof (Msg), L"Invalid ANDROID! header in %s", ImagePath);
-    Status = EFI_UNSUPPORTED;
-    goto Fail;
-  }
-
-  // Авто-синхронизация security patch level в boot_<slot> для TrustZone KeyMint (без ПК и Linux!)
-  AutoSyncBootOsVer (C, Cfg, EspImg, EspImgSize, Slot);
 
   // 2. Определяем источник ядра
-  if (ImgKSize > 0 && ImgKOff + ImgKSize <= EspImgSize) {
+  if (KernelSrc != NULL && KernelSrcSize > 0) {
+    // Уже прочитано напрямую из boot_<slot>
+  } else if (ImgKSize > 0 && ImgKOff + ImgKSize <= EspImgSize) {
     KernelSrc     = EspImg + ImgKOff;
     KernelSrcSize = ImgKSize;
   } else {
@@ -623,7 +715,9 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
   }
 
   // 3. Определяем основной ramdisk (recovery ramdisk или init_boot ramdisk)
-  if (ImgRSize > 0 && ImgROff + ImgRSize <= EspImgSize) {
+  if (MainRd != NULL && MainRdSize > 0) {
+    // Уже прочитано напрямую из boot_<slot>
+  } else if (ImgRSize > 0 && ImgROff + ImgRSize <= EspImgSize) {
     MainRd     = EspImg + ImgROff;
     MainRdSize = ImgRSize;
   } else if (!IsRecovery) {
@@ -676,6 +770,9 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
     if (CompareMem (Vh->Magic, "VNDRBOOT", 8) == 0 && (Vh->HeaderVersion == 3 || Vh->HeaderVersion == 4)) {
       UINTN Ps = (Vh->PageSize >= 2048 && Vh->PageSize <= 65536) ? Vh->PageSize : 4096;
       UINTN Off = ALIGN_UP_SZ (Vh->HeaderSize, Ps);
+      UINTN CmdCopy = (sizeof (VendorCmd) - 1 < sizeof (Vh->Cmdline)) ? (sizeof (VendorCmd) - 1) : sizeof (Vh->Cmdline);
+      CopyMem (VendorCmd, Vh->Cmdline, CmdCopy);
+      VendorCmd[CmdCopy] = '\0';
 
       if (Vh->VendorRamdiskSize > 0) {
         if (!EFI_ERROR (ReadPartitionRange (VbBlk, Off, Vh->VendorRamdiskSize, (VOID **)&VendorRd, &VendorRdPages))) {
@@ -891,18 +988,38 @@ EFI_STATUS BootAndroidImage (IN EFI_HANDLE ImageHandle, IN CANVAS *C, IN MENU_CO
 
       INT32 Len = 0;
       CONST FDT_PROPERTY *Prop = FdtGetProperty (DtbBuf, Chosen, "bootargs", &Len);
-      if (Prop != NULL && Len > 0 && !IsRecovery) {
-        CONST CHAR8 *OldArgs = (CONST CHAR8 *)Prop->Data;
-        CHAR8 *NewArgs = AllocateZeroPool ((UINTN)Len + 128);
+      {
+        CONST CHAR8 *OldArgs = (Prop != NULL && Len > 0) ? (CONST CHAR8 *)Prop->Data : "";
+        UINTN        NewCap  = (UINTN)(Len > 0 ? Len : 0) + AsciiStrLen (VendorCmd) + 128;
+        CHAR8       *NewArgs = AllocateZeroPool (NewCap);
         if (NewArgs != NULL) {
-          CONST CHAR8 *Needle = " kmparam.mode=recovery";
-          CONST CHAR8 *Found  = AsciiStrStr (OldArgs, Needle);
-          if (Found != NULL) {
-            UINTN Prefix = (UINTN)(Found - OldArgs);
-            CopyMem (NewArgs, OldArgs, Prefix);
-            AsciiStrCpyS (NewArgs + Prefix, (UINTN)Len + 128 - Prefix, Found + AsciiStrLen (Needle));
-            FdtSetPropString (DtbBuf, Chosen, "bootargs", NewArgs);
+          if (OldArgs[0] != '\0') {
+            if (!IsRecovery) {
+              CONST CHAR8 *Needle = " kmparam.mode=recovery";
+              CONST CHAR8 *Found  = AsciiStrStr (OldArgs, Needle);
+              if (Found != NULL) {
+                UINTN Prefix = (UINTN)(Found - OldArgs);
+                CopyMem (NewArgs, OldArgs, Prefix);
+                AsciiStrCpyS (NewArgs + Prefix, NewCap - Prefix, Found + AsciiStrLen (Needle));
+              } else {
+                AsciiStrCpyS (NewArgs, NewCap, OldArgs);
+              }
+            } else {
+              AsciiStrCpyS (NewArgs, NewCap, OldArgs);
+            }
           }
+          // Если в DTB ещё нет bootconfig (например, минимальный FDT от Silicium), добавляем vendor_boot cmdline / bootconfig
+          if (AsciiStrStr (NewArgs, "bootconfig") == NULL) {
+            if (NewArgs[0] != '\0') { AsciiStrCatS (NewArgs, NewCap, " "); }
+            if (VendorCmd[0] != '\0') {
+              AsciiStrCatS (NewArgs, NewCap, VendorCmd);
+            }
+            if (AsciiStrStr (NewArgs, "bootconfig") == NULL) {
+              if (NewArgs[0] != '\0') { AsciiStrCatS (NewArgs, NewCap, " "); }
+              AsciiStrCatS (NewArgs, NewCap, "bootconfig");
+            }
+          }
+          FdtSetPropString (DtbBuf, Chosen, "bootargs", NewArgs);
           FreePool (NewArgs);
         }
       }

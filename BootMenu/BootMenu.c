@@ -502,8 +502,14 @@ STATIC VOID RunEntry (EFI_HANDLE ImageHandle, CANVAS *C, MENU_CONFIG *Cfg, MENU_
       if (AsciiStrCmp (E->Id, "android") == 0) {
         if (EspFileExists (L"\\EFI\\android\\bootaa64.efi")) {
           DoChainload (ImageHandle, L"\\EFI\\android\\bootaa64.efi");
+          break;
         } else if (EspFileExists (L"\\EFI\\android\\boot.img")) {
           BootAndroidImage (ImageHandle, C, Cfg, L"\\EFI\\android\\boot.img", FALSE);
+          break;
+        } else {
+          // Прямой запуск Android с раздела boot_a / boot_b (без файла boot.img на ESP)
+          // Если Android-раздела нет — BootAndroidImage покажет ошибку вместо тихого ребута.
+          BootAndroidImage (ImageHandle, C, Cfg, NULL, FALSE);
           break;
         }
       } else if (AsciiStrCmp (E->Id, "recovery") == 0) {

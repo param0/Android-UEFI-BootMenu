@@ -45,7 +45,7 @@
 - **[Tianocore EDK2](https://github.com/tianocore/edk2)** — Upstream UEFI build framework and libraries.
 - **[Renegade Project](https://github.com/edk2-porting/edk2-msm)** — Reference ARM64 Qualcomm UEFI ecosystem.
 - **[Project Silicium](https://github.com/Project-Silicium/Mu-Silicium)** — Universal ARM64 UEFI platform images (`Mu-garnet`, etc.).
-- **Ximi Elbarovich** — Testing and feedback on **Redmi Note 13 Pro 5G (`garnet`)**.
+- **[ximiyad123](https://github.com/ximiyad123/)** — Maintainer & testing on **Redmi Note 13 Pro 5G (`garnet`)**.
 
 ## License
 

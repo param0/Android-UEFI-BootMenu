@@ -11,12 +11,12 @@
 
 ## Verified Devices
 
-<details open>
+<details>
 <summary><b><strong>Qualcomm Snapdragon Devices</strong></b></summary>
 
 <br>
 
-<details open>
+<details>
 <summary><b><strong>Snapdragon 8 Gen 3 (SM8650)</strong></b></summary>
 
 ### Nubia Z60 Ultra
@@ -47,7 +47,7 @@
 
 <br>
 
-<details open>
+<details>
 <summary><b><strong>Snapdragon 7s Gen 2 (SM7435)</strong></b></summary>
 
 ### Redmi Note 13 Pro 5G
@@ -58,7 +58,7 @@
 **State:** Active <br>
 **Codename:** `garnet` <br>
 **UEFI Base:** Project Silicium (`Mu-garnet.img` / `Mu-garnet-2026-11.img`) <br>
-**Contributors:** [param0](https://github.com/param0), Ximi Elbarovich
+**Maintainers:** [param0](https://github.com/param0), [ximiyad123](https://github.com/ximiyad123/)
 
 #### BootMenu Status
 
@@ -69,7 +69,7 @@
 | Touchscreen | Depends on `Mu-garnet` `AbsolutePointer` driver | ⚠️ |
 | Direct Android Boot | Works from ESP `\EFI\android\boot.img` or directly from `boot_a` (upper-RAM `AllocateAnyPages` fallback) | ✅ |
 | Direct Recovery Boot | `\EFI\recovery\recovery.img` (GKI v4) | ✅ |
-| Linux / U-Boot Chainload | Any ARM64 `.efi` in `\EFI\<name>\` | ✅ |
+| Linux Boot | Working via GRUB / U-Boot / ARM64 `.efi` (`\EFI\linux\`) | ✅ |
 | USB Mass Storage | Via `EFI_USB_MSD_PROTOCOL` (when provided by `Mu-garnet`) | ⚠️ |
 | ABL Identity (`bootconfig.txt`) | Fixes `Unknown` model, serialno & Mi Camera | ✅ |
 | Windows ARM64 Boot | Via `\EFI\windows\bootmgfw.efi` | ❔ |

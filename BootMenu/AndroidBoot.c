@@ -27,7 +27,7 @@
 #include <Library/FdtLib.h>
 
 #define ARM64_IMAGE_MAGIC       0x644D5241U  // "ARMd" at offset 0x38
-#define BOOT_MAX_ADDR           0xD3FFFFFFULL
+#define BOOT_MAX_ADDR           0xFFFFFFFFULL
 #define ALIGN_UP_SZ(Val, Align) (((UINTN)(Val) + ((Align) - 1)) & ~((UINTN)(Align) - 1))
 
 #pragma pack(1)
@@ -133,7 +133,12 @@ STATIC VOID *AllocLowPages (IN UINTN Bytes, OUT UINTN *OutPages)
   UINTN                Pages = EFI_SIZE_TO_PAGES (Bytes);
   if (Pages == 0) { Pages = 1; }
   if (EFI_ERROR (gBS->AllocatePages (AllocateMaxAddress, EfiLoaderData, Pages, &Addr))) {
-    return NULL;
+    // На части устройств (например SM7435 / garnet) ниже 4 ГБ мало непрерывной
+    // свободной памяти из-за reserved-memory модема и фреймбуфера — выделяем в верхнем ОЗУ.
+    Addr = 0;
+    if (EFI_ERROR (gBS->AllocatePages (AllocateAnyPages, EfiLoaderData, Pages, &Addr))) {
+      return NULL;
+    }
   }
   if (OutPages != NULL) { *OutPages = Pages; }
   return (VOID *)(UINTN)Addr;

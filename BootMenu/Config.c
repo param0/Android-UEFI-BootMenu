@@ -149,7 +149,7 @@ STATIC EFI_STATUS ReadFileFromEsp (IN EFI_HANDLE ImageHandle, IN CHAR16 *Path,
 
   Status = EFI_NOT_FOUND;
   for (i = 0; i < Count; i++) {
-    if (EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
+    if (IsUsbHandle (Handles[i]) || EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
       continue;
     }
     if (EFI_ERROR (Fs->OpenVolume (Fs, &Root))) {
@@ -179,6 +179,17 @@ STATIC EFI_STATUS ReadFileFromEsp (IN EFI_HANDLE ImageHandle, IN CHAR16 *Path,
 
   File->Close (File);
   Root->Close (Root);
+  return Status;
+}
+
+EFI_STATUS EspReadFile (IN CHAR16 *Path, IN UINTN MaxSize, OUT VOID **Buf, OUT UINTN *Size)
+{
+  EFI_STATUS Status = ReadFileFromEsp (NULL, Path, Buf, Size);
+  if (!EFI_ERROR (Status) && *Size > MaxSize) {
+    FreePool (*Buf);
+    *Buf = NULL;
+    return EFI_BAD_BUFFER_SIZE;
+  }
   return Status;
 }
 
@@ -249,7 +260,7 @@ BOOLEAN EspFileExists (IN CONST CHAR16 *Path)
   for (i = 0; i < Count; i++) {
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
     EFI_FILE_PROTOCOL               *Root = NULL, *File = NULL;
-    if (EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
+    if (IsUsbHandle (Handles[i]) || EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
       continue;
     }
     if (EFI_ERROR (Fs->OpenVolume (Fs, &Root))) {
@@ -286,7 +297,7 @@ EFI_STATUS ConfigSave (IN CONST MENU_CONFIG *Cfg)
   for (i = 0; i < Count; i++) {
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
     EFI_FILE_PROTOCOL               *Root = NULL, *EfiDir = NULL;
-    if (EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
+    if (IsUsbHandle (Handles[i]) || EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
       continue;
     }
     if (EFI_ERROR (Fs->OpenVolume (Fs, &Root))) {
@@ -488,7 +499,7 @@ VOID ConfigScanEspCustomEntries (IN OUT MENU_CONFIG *Cfg)
   for (hi = 0; hi < Count; hi++) {
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
     EFI_FILE_PROTOCOL               *Root = NULL, *EfiDir = NULL;
-    if (EFI_ERROR (gBS->HandleProtocol (Handles[hi], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
+    if (IsUsbHandle (Handles[hi]) || EFI_ERROR (gBS->HandleProtocol (Handles[hi], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
       continue;
     }
     if (EFI_ERROR (Fs->OpenVolume (Fs, &Root))) { continue; }

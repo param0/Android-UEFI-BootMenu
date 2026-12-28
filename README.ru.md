@@ -27,7 +27,7 @@
 - **[Статус устройств (Status.md)](Status.md)** — Поддерживаемые и проверенные устройства (`Nubia Z60 Ultra`, `Redmi Note 13 Pro 5G`, универсальный режим)
 - **[Руководство (Guide.md)](Guide.md)** — Установка, структура ESP, режим двух слотов, `bootconfig.txt` (модель, серийник, Mi Camera) и патчер `os_ver`
 - **[Сборка (Building.md)](Building.md)** — Сборка `BOOTAA64.EFI` из исходников за ~2–5 секунд на Linux
-- **[Релизы](https://github.com/param0/Android-UEFI-BootMenu/releases)** — Готовый `Android-UEFI-BootMenu-v1.0.0.zip`, пресеты устройств и отдельный `BOOTAA64.EFI`
+- **[Релизы](https://github.com/param0/Android-UEFI-BootMenu/releases)** — Готовый `Android-UEFI-BootMenu-v1.1.0.zip`, пресеты устройств и отдельный `BOOTAA64.EFI`
 
 ## Частые вопросы
 

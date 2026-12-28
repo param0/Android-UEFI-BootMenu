@@ -27,7 +27,7 @@
 - **[Status](Status.md)** — Supported & tested devices (`Nubia Z60 Ultra`, `Redmi Note 13 Pro 5G`, universal ARM64)
 - **[Guide](Guide.md)** — Installation, ESP layout, dual-slot mode, `bootconfig.txt` (model/serial/OEM camera), and `os_ver` patcher
 - **[Building](Building.md)** — Build `BOOTAA64.EFI` from source in ~2–5 seconds on Linux
-- **[Releases](https://github.com/param0/Android-UEFI-BootMenu/releases)** — Prebuilt `Android-UEFI-BootMenu-v1.0.0.zip`, device presets, and standalone `BOOTAA64.EFI`
+- **[Releases](https://github.com/param0/Android-UEFI-BootMenu/releases)** — Prebuilt `Android-UEFI-BootMenu-v1.1.0.zip`, device presets, and standalone `BOOTAA64.EFI`
 
 ## Frequently Asked Questions
 

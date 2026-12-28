@@ -13,13 +13,165 @@
 #include <Protocol/SimpleTextIn.h>
 #include <Protocol/SimpleTextInEx.h>
 #include <Protocol/SimpleFileSystem.h>
+#include <Protocol/BlockIo.h>
 #include <Protocol/LoadedImage.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/AbsolutePointer.h>
 #include <Protocol/SimplePointer.h>
 #include <PiDxe.h>
 #include <Protocol/FirmwareVolume2.h>
+#include <Guid/FileSystemVolumeLabelInfo.h>
 #include <Library/DevicePathLib.h>
+
+#define USB_BOOT_PATH  L"\\EFI\\BOOT\\BOOTAA64.EFI"
+#define USB_MAX        4
+
+STATIC EFI_GUID mUsb2HcGuid   = { 0x3e745226, 0x9818, 0x45b6, { 0xa2, 0xac, 0xd7, 0xcd, 0x0e, 0x8b, 0xa2, 0xbc } };
+STATIC EFI_GUID mVolLabelGuid = EFI_FILE_SYSTEM_VOLUME_LABEL_ID;
+STATIC EFI_HANDLE mUsbHandles[USB_MAX];
+STATIC UINTN      mUsbCount = 0;
+
+BOOLEAN IsUsbHandle (IN EFI_HANDLE Handle)
+{
+  EFI_DEVICE_PATH_PROTOCOL *Dp = DevicePathFromHandle (Handle);
+  UINTN n = 0;
+  if (Dp == NULL) { return FALSE; }
+  for (; !IsDevicePathEnd (Dp) && n < 64; Dp = NextDevicePathNode (Dp), n++) {
+    if (DevicePathNodeLength (Dp) < 4) { return FALSE; }
+    if (DevicePathType (Dp) == MESSAGING_DEVICE_PATH &&
+        (DevicePathSubType (Dp) == MSG_USB_DP ||
+         DevicePathSubType (Dp) == MSG_USB_WWID_DP ||
+         DevicePathSubType (Dp) == MSG_USB_CLASS_DP)) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+STATIC EFI_HANDLE UsbBootHandle (IN UINTN Index)
+{
+  return (Index < mUsbCount) ? mUsbHandles[Index] : NULL;
+}
+
+STATIC BOOLEAN UsbRefreshEntries (IN OUT MENU_CONFIG *Cfg)
+{
+  EFI_HANDLE *H = NULL, Found[USB_MAX];
+  UINTN       N = 0, Cnt = 0, i, k;
+
+  if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &mUsb2HcGuid, NULL, &N, &H))) {
+    for (i = 0; i < N; i++) { gBS->ConnectController (H[i], NULL, NULL, TRUE); }
+    FreePool (H);
+  }
+  H = NULL; N = 0;
+  if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &N, &H))) {
+    for (i = 0; i < N && Cnt < USB_MAX; i++) {
+      EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
+      EFI_FILE_PROTOCOL *Root = NULL, *F = NULL;
+      if (!IsUsbHandle (H[i]) ||
+          EFI_ERROR (gBS->HandleProtocol (H[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs)) ||
+          EFI_ERROR (Fs->OpenVolume (Fs, &Root))) {
+        continue;
+      }
+      if (!EFI_ERROR (Root->Open (Root, &F, USB_BOOT_PATH, EFI_FILE_MODE_READ, 0))) {
+        F->Close (F);
+        Found[Cnt++] = H[i];
+      }
+      Root->Close (Root);
+    }
+    FreePool (H);
+  }
+  if (Cnt == mUsbCount && CompareMem (Found, mUsbHandles, Cnt * sizeof (EFI_HANDLE)) == 0) {
+    return FALSE;
+  }
+
+  for (i = k = 0; i < Cfg->Count; i++) {
+    if (Cfg->Entries[i].Action == ActionUsbBoot) { continue; }
+    if (k != i) { CopyMem (&Cfg->Entries[k], &Cfg->Entries[i], sizeof (MENU_ENTRY)); }
+    k++;
+  }
+  Cfg->Count = k;
+  CopyMem (mUsbHandles, Found, Cnt * sizeof (EFI_HANDLE));
+  mUsbCount = Cnt;
+
+  for (i = 0; i < Cnt && Cfg->Count < MAX_ENTRIES; i++) {
+    MENU_ENTRY *E = &Cfg->Entries[Cfg->Count++];
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
+    EFI_FILE_PROTOCOL *Root = NULL;
+    UINT8   Buf[256];
+    UINTN   Sz = sizeof (Buf) - 2;
+    CHAR16 *Label = L"";
+    ZeroMem (E, sizeof (*E));
+    ZeroMem (Buf, sizeof (Buf));
+    if (!EFI_ERROR (gBS->HandleProtocol (mUsbHandles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs)) &&
+        !EFI_ERROR (Fs->OpenVolume (Fs, &Root))) {
+      if (!EFI_ERROR (Root->GetInfo (Root, &mVolLabelGuid, &Sz, Buf))) { Label = (CHAR16 *)Buf; }
+      Root->Close (Root);
+    }
+    if (Label[0] == L'\0') {
+      Label = (Cfg->Lang == LangRu) ? L"накопитель" : ((Cfg->Lang == LangZh) ? L"U 盘" : L"drive");
+    }
+    AsciiSPrint (E->Id, MAX_STR, "usb%u", (UINT32)i);
+    UnicodeSPrint (E->Title, sizeof (E->Title), L"USB: %s", Label);
+    StrCpyS (E->Subtitle, MAX_STR,
+             (Cfg->Lang == LangRu) ? L"Загрузить с флешки" :
+             ((Cfg->Lang == LangZh) ? L"从 U 盘启动" : L"Boot from USB drive"));
+    StrCpyS (E->Arg, MAX_PATH_LEN, USB_BOOT_PATH);
+    E->IconKind = IconUsb;
+    E->Action   = ActionUsbBoot;
+  }
+  return TRUE;
+}
+
+STATIC EFI_STATUS UsbHostStart (VOID)
+{
+  EFI_GUID InitGuid = { 0x2DA15AC7, 0x4909, 0x4C4C, { 0xB8, 0xC3, 0xA7, 0x42, 0x19, 0x5E, 0xA4, 0x6E } };
+  EFI_GUID PwrGuid  = { 0xE07DF17E, 0xE79E, 0x4150, { 0x93, 0x78, 0x50, 0x62, 0x3A, 0x14, 0x99, 0x4A } };
+  struct {
+    UINT64 Revision;
+    VOID  *QueryCoreCount, *QueryCoreInfo;
+    EFI_STATUS (EFIAPI *StartController)(VOID *, UINT32, UINT32);
+  } *Init = NULL;
+  struct {
+    UINT64 Revision;
+    VOID  *GetHwInfo;
+    EFI_STATUS (EFIAPI *GetVbusDetect)(UINT8, BOOLEAN *);
+    VOID  *Fn[7];
+    EFI_STATUS (EFIAPI *SetVbusEn)(UINT8, BOOLEAN);
+  } *Pwr = NULL;
+  BOOLEAN     ExtVbus = FALSE;
+  EFI_HANDLE *H = NULL;
+  UINTN       N = 0, i;
+
+  if (!EFI_ERROR (gBS->LocateProtocol (&PwrGuid, NULL, (VOID **)&Pwr)) &&
+      Pwr != NULL && Pwr->GetVbusDetect != NULL) {
+    Pwr->GetVbusDetect (0, &ExtVbus);
+  }
+  if (!EFI_ERROR (gBS->LocateProtocol (&InitGuid, NULL, (VOID **)&Init)) &&
+      Init != NULL && Init->StartController != NULL) {
+    Init->StartController (Init, 0, 0x01);
+  }
+  if (!ExtVbus && Pwr != NULL && Pwr->SetVbusEn != NULL) {
+    Pwr->SetVbusEn (0, TRUE);
+  }
+  gBS->Stall (300000);
+
+  if (EFI_ERROR (gBS->LocateHandleBuffer (AllHandles, NULL, NULL, &N, &H))) {
+    return EFI_NOT_FOUND;
+  }
+  for (i = 0; i < N; i++) {
+    VOID *P = NULL;
+    if (!EFI_ERROR (gBS->HandleProtocol (H[i], &mUsb2HcGuid, &P)) || IsUsbHandle (H[i])) {
+      gBS->ConnectController (H[i], NULL, NULL, TRUE);
+    }
+  }
+  FreePool (H);
+  H = NULL; N = 0;
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &mUsb2HcGuid, NULL, &N, &H)) || N == 0) {
+    return EFI_NOT_READY;
+  }
+  FreePool (H);
+  return EFI_SUCCESS;
+}
 
 #define CARD_H      112
 #define CARD_GAP     12
@@ -78,6 +230,38 @@ STATIC VOID AddBuiltinItem (
   E->Danger   = Danger;
 }
 
+STATIC CONST struct {
+  CONST CHAR8  *Id;
+  ICON_KIND     Icon;
+  MENU_ACTION   Action;
+  CONST CHAR16 *Ru, *RuSub;
+  CONST CHAR16 *En, *EnSub;
+  CONST CHAR16 *Zh, *ZhSub;
+} mPowerItems[] = {
+  { "usbboot",  IconUsb,     ActionUsbScan,
+    L"С флешки",     L"Найти загрузочную флешку",
+    L"USB boot",     L"Look for a bootable drive",
+    L"U 盘启动",     L"扫描可启动 U 盘" },
+  { "restart",  IconRestart, ActionRestart,
+    L"Перезагрузка", L"Перезагрузить устройство",
+    L"Reboot",       L"Restart the device",
+    L"重启",         L"重新启动设备" },
+  { "poweroff", IconPower,   ActionPowerOff,
+    L"Выключить",    L"Выключить устройство",
+    L"Power off",    L"Turn the device off",
+    L"关机",         L"关闭设备电源" }
+};
+
+STATIC VOID AddPowerItems (MENU_CONFIG *Cfg)
+{
+  UINTN i;
+  for (i = 0; i < ARRAY_SIZE (mPowerItems); i++) {
+    CONST CHAR16 *T = (Cfg->Lang == LangRu) ? mPowerItems[i].Ru : ((Cfg->Lang == LangZh) ? mPowerItems[i].Zh : mPowerItems[i].En);
+    CONST CHAR16 *S = (Cfg->Lang == LangRu) ? mPowerItems[i].RuSub : ((Cfg->Lang == LangZh) ? mPowerItems[i].ZhSub : mPowerItems[i].EnSub);
+    AddBuiltinItem (Cfg, mPowerItems[i].Id, T, S, mPowerItems[i].Icon, mPowerItems[i].Action, L"", FALSE);
+  }
+}
+
 VOID RefreshBuiltinEntries (IN OUT MENU_CONFIG *Cfg)
 {
   UINTN i;
@@ -113,6 +297,16 @@ VOID RefreshBuiltinEntries (IN OUT MENU_CONFIG *Cfg)
     } else if (AsciiStrCmp (E->Id, "edl") == 0) {
       StrCpyS (E->Title, MAX_STR, Tr (Cfg, STR_ITEM_EDL_TITLE));
       StrCpyS (E->Subtitle, MAX_STR, Tr (Cfg, STR_ITEM_EDL_SUB));
+    } else {
+      UINTN k;
+      for (k = 0; k < ARRAY_SIZE (mPowerItems); k++) {
+        if (AsciiStrCmp (E->Id, mPowerItems[k].Id) == 0) {
+          CONST CHAR16 *T = (Cfg->Lang == LangRu) ? mPowerItems[k].Ru : ((Cfg->Lang == LangZh) ? mPowerItems[k].Zh : mPowerItems[k].En);
+          CONST CHAR16 *S = (Cfg->Lang == LangRu) ? mPowerItems[k].RuSub : ((Cfg->Lang == LangZh) ? mPowerItems[k].ZhSub : mPowerItems[k].EnSub);
+          StrCpyS (E->Title, MAX_STR, T);
+          StrCpyS (E->Subtitle, MAX_STR, S);
+        }
+      }
     }
   }
 }
@@ -159,6 +353,7 @@ STATIC VOID FillBuiltin (MENU_CONFIG *Cfg)
   AddBuiltinItem (Cfg, "recovery",   Tr (Cfg, STR_ITEM_RECOVERY_TITLE),   Tr (Cfg, STR_ITEM_RECOVERY_SUB),   IconRecovery,   ActionReboot,    L"recovery",                   FALSE);
   AddBuiltinItem (Cfg, "bootloader", Tr (Cfg, STR_ITEM_BOOTLOADER_TITLE), Tr (Cfg, STR_ITEM_BOOTLOADER_SUB), IconBootloader, ActionReboot,    L"bootloader",                 FALSE);
   AddBuiltinItem (Cfg, "edl",        Tr (Cfg, STR_ITEM_EDL_TITLE),        Tr (Cfg, STR_ITEM_EDL_SUB),        IconEdl,        ActionReboot,    L"edl",                        TRUE);
+  AddPowerItems (Cfg);
 }
 
 STATIC VOID LoadIcons (EFI_HANDLE ImageHandle, MENU_CONFIG *Cfg)
@@ -179,15 +374,32 @@ STATIC UI_RECT mItemRect[MAX_ENTRIES];
 
 STATIC UINTN EntryZone (IN CONST MENU_ENTRY *E)
 {
-  if (E->Action == ActionMsd || E->Action == ActionSettings || E->Action == ActionGames || E->Action == ActionShell) {
+  if (E->Action == ActionMsd || E->Action == ActionSettings || E->Action == ActionGames ||
+      E->Action == ActionShell || E->Action == ActionUsbScan) {
     return 1; // Инструменты
   }
-  if (AsciiStrCmp (E->Id, "recovery") == 0 ||
+  if (E->Action == ActionPowerOff || E->Action == ActionRestart ||
+      AsciiStrCmp (E->Id, "recovery") == 0 ||
       AsciiStrCmp (E->Id, "bootloader") == 0 ||
       AsciiStrCmp (E->Id, "edl") == 0) {
     return 2; // Сервис
   }
   return 0; // Операционные системы
+}
+
+/* Порядок выбора кнопками = порядок на экране: системы, инструменты, сервис */
+STATIC VOID SortByZone (IN OUT MENU_CONFIG *Cfg)
+{
+  MENU_ENTRY *Tmp = AllocatePool (sizeof (MENU_ENTRY) * MAX_ENTRIES);
+  UINTN       z, i, n = 0;
+  if (Tmp == NULL) { return; }
+  for (z = 0; z < 3; z++) {
+    for (i = 0; i < Cfg->Count; i++) {
+      if (EntryZone (&Cfg->Entries[i]) == z) { CopyMem (&Tmp[n++], &Cfg->Entries[i], sizeof (MENU_ENTRY)); }
+    }
+  }
+  CopyMem (Cfg->Entries, Tmp, n * sizeof (MENU_ENTRY));
+  FreePool (Tmp);
 }
 
 STATIC VOID DrawSectionLabel (IN CANVAS *C, INTN X, INTN Y, IN CONST CHAR16 *Label, IN THEME *T)
@@ -402,7 +614,7 @@ STATIC VOID Render (CANVAS *C, MENU_CONFIG *Cfg, UINTN Sel, INTN Remain)
   CanvasPresent (C);
 }
 
-STATIC EFI_STATUS DoChainload (EFI_HANDLE ImageHandle, CHAR16 *Path)
+STATIC EFI_STATUS DoChainloadOn (EFI_HANDLE ImageHandle, CHAR16 *Path, EFI_HANDLE Only)
 {
   EFI_STATUS                        Status;
   EFI_DEVICE_PATH_PROTOCOL         *Dp;
@@ -420,6 +632,9 @@ STATIC EFI_STATUS DoChainload (EFI_HANDLE ImageHandle, CHAR16 *Path)
   for (i = 0; i < Count; i++) {
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;
     EFI_FILE_PROTOCOL *Root, *File;
+    if (Only != NULL ? (Handles[i] != Only) : IsUsbHandle (Handles[i])) {
+      continue;
+    }
     if (EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
       continue;
     }
@@ -441,6 +656,70 @@ STATIC EFI_STATUS DoChainload (EFI_HANDLE ImageHandle, CHAR16 *Path)
   }
   FreePool (Handles);
   return Status;
+}
+
+STATIC EFI_STATUS DoChainload (EFI_HANDLE ImageHandle, CHAR16 *Path)
+{
+  return DoChainloadOn (ImageHandle, Path, NULL);
+}
+
+/* Опциональная подмена MBR в памяти из \EFI\bootmenu\ventoy.mbr при чтении LBA 0 флешки */
+STATIC EFI_BLOCK_READ mMbrRead = NULL;
+STATIC UINT8         *mMbrCode = NULL;
+STATIC EFI_STATUS EFIAPI MbrRead (EFI_BLOCK_IO_PROTOCOL *This, UINT32 MediaId, EFI_LBA Lba, UINTN Size, VOID *Buf)
+{
+  EFI_STATUS St = mMbrRead (This, MediaId, Lba, Size, Buf);
+  if (!EFI_ERROR (St) && Lba == 0 && Size >= 512 && Buf != NULL) {
+    CopyMem (Buf, mMbrCode, 440);
+  }
+  return St;
+}
+
+STATIC EFI_STATUS UsbChainload (EFI_HANDLE ImageHandle, UINTN Idx)
+{
+  EFI_HANDLE               H = UsbBootHandle (Idx);
+  EFI_BLOCK_IO_PROTOCOL   *Disk = NULL;
+  EFI_DEVICE_PATH_PROTOCOL *Dp;
+  EFI_HANDLE              *All = NULL;
+  UINTN                    N = 0, i, Sz = 0;
+  VOID                    *Buf = NULL;
+  EFI_STATUS               St;
+
+  if (H == NULL) { return EFI_NOT_FOUND; }
+  if (!EFI_ERROR (EspReadFile (L"\\EFI\\bootmenu\\ventoy.mbr", 512, &Buf, &Sz)) && Sz >= 440 &&
+      (Dp = DevicePathFromHandle (H)) != NULL &&
+      !EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &N, &All))) {
+    for (i = 0; i < N; i++) {
+      EFI_DEVICE_PATH_PROTOCOL *D = DevicePathFromHandle (All[i]);
+      EFI_BLOCK_IO_PROTOCOL    *B = NULL;
+      UINTN                     L;
+      if (D == NULL || EFI_ERROR (gBS->HandleProtocol (All[i], &gEfiBlockIoProtocolGuid, (VOID **)&B)) ||
+          B->Media == NULL || B->Media->LogicalPartition) {
+        continue;
+      }
+      L = GetDevicePathSize (D) - END_DEVICE_PATH_LENGTH;
+      if (L > 0 && GetDevicePathSize (Dp) > L && CompareMem (D, Dp, L) == 0) {
+        Disk = B;
+        break;
+      }
+    }
+    FreePool (All);
+    if (Disk != NULL) {
+      mMbrCode         = Buf;
+      mMbrRead         = Disk->ReadBlocks;
+      Disk->ReadBlocks = MbrRead;
+    } else {
+      FreePool (Buf);
+    }
+  }
+  St = DoChainloadOn (ImageHandle, USB_BOOT_PATH, H);
+  if (Disk != NULL) {
+    Disk->ReadBlocks = mMbrRead;
+    FreePool (mMbrCode);
+    mMbrCode = NULL;
+    mMbrRead = NULL;
+  }
+  return St;
 }
 
 EFI_STATUS LaunchFvApp (IN EFI_HANDLE ImageHandle, IN EFI_GUID *FileGuid)
@@ -550,6 +829,44 @@ STATIC VOID RunEntry (EFI_HANDLE ImageHandle, CANVAS *C, MENU_CONFIG *Cfg, MENU_
         EFI_GUID ShellGuid = { 0x7C04A583, 0x9E3E, 0x4F1C, { 0xAD, 0x65, 0xE0, 0x52, 0x68, 0xD0, 0xB4, 0xD1 } };
         LaunchFvApp (ImageHandle, &ShellGuid);
       }
+      break;
+
+    case ActionUsbScan:
+      SetStatus ((Cfg->Lang == LangRu) ? L"Ищу загрузочную флешку..." :
+                 ((Cfg->Lang == LangZh) ? L"正在扫描 U 盘..." : L"Scanning for bootable USB drive..."), FALSE);
+      Render (C, Cfg, 0, -1);
+      Status = UsbHostStart ();
+      UsbRefreshEntries (Cfg);
+      SortByZone (Cfg);
+      if (mUsbCount > 0) {
+        SetStatus ((Cfg->Lang == LangRu) ? L"Флешка найдена — выберите её в списке систем" :
+                   ((Cfg->Lang == LangZh) ? L"已找到 U 盘，请在系统列表中选择" : L"USB drive found — select it in Systems"), FALSE);
+      } else if (EFI_ERROR (Status)) {
+        SetStatus ((Cfg->Lang == LangRu) ? L"USB-контроллер не готов или флешка не найдена" :
+                   ((Cfg->Lang == LangZh) ? L"未找到 USB 控制器或可启动 U 盘" : L"USB host not ready or no bootable drive found"), TRUE);
+      } else {
+        SetStatus ((Cfg->Lang == LangRu) ? L"Загрузочная флешка (\\EFI\\BOOT\\BOOTAA64.EFI) не найдена" :
+                   ((Cfg->Lang == LangZh) ? L"未找到可启动 U 盘 (\\EFI\\BOOT\\BOOTAA64.EFI)" : L"No bootable USB drive (\\EFI\\BOOT\\BOOTAA64.EFI) found"), TRUE);
+      }
+      break;
+
+    case ActionUsbBoot:
+      Status = UsbChainload (ImageHandle, (UINTN)(E->Id[3] - '0'));
+      if (EFI_ERROR (Status)) {
+        CHAR16 Buf[192];
+        UnicodeSPrint (Buf, sizeof (Buf), Tr (Cfg, STR_ERR_FILE_NOT_FOUND_FMT), E->Arg, Status);
+        SetStatus (Buf, TRUE);
+      }
+      break;
+
+    case ActionRestart:
+      gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+      SetStatus (Tr (Cfg, STR_ERR_REBOOT_FAILED), TRUE);
+      break;
+
+    case ActionPowerOff:
+      gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+      SetStatus (Tr (Cfg, STR_ERR_REBOOT_FAILED), TRUE);
       break;
 
     case ActionChainload:
@@ -774,11 +1091,13 @@ EFI_STATUS EFIAPI BootMenuMain (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *
     AddBuiltinItem (&Cfg, "msd",      Tr (&Cfg, STR_ITEM_MSD_TITLE),      Tr (&Cfg, STR_ITEM_MSD_SUB),      IconUsb,      ActionMsd,      L"", FALSE);
     AddBuiltinItem (&Cfg, "games",    Tr (&Cfg, STR_ITEM_GAMES_TITLE),    Tr (&Cfg, STR_ITEM_GAMES_SUB),    IconGames,    ActionGames,    L"", FALSE);
     AddBuiltinItem (&Cfg, "settings", Tr (&Cfg, STR_ITEM_SETTINGS_TITLE), Tr (&Cfg, STR_ITEM_SETTINGS_SUB), IconSettings, ActionSettings, L"", FALSE);
+    AddPowerItems (&Cfg);
   }
 
   // Автообнаружение пользовательских папок в \EFI\<name>\ и применение пользовательского порядка
   ConfigScanEspCustomEntries (&Cfg);
   ConfigApplyOrder (&Cfg);
+  SortByZone (&Cfg);
   LoadIcons (ImageHandle, &Cfg);
 
   for (i = 0; i < Cfg.Count; i++) {

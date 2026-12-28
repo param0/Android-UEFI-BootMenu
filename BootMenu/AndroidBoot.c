@@ -164,7 +164,7 @@ STATIC EFI_STATUS ReadEspFilePages (IN CONST CHAR16 *Path,
 
   Status = EFI_NOT_FOUND;
   for (i = 0; i < Count; i++) {
-    if (EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
+    if (IsUsbHandle (Handles[i]) || EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs))) {
       continue;
     }
     if (EFI_ERROR (Fs->OpenVolume (Fs, &Root))) { continue; }

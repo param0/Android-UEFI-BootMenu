@@ -24,7 +24,11 @@ typedef enum {
   ActionMsd,        // USB Mass Storage (UFS LU0 -> ПК)
   ActionGames,      // мини-игры
   ActionSettings,   // настройки (темы MD3, таймер, сведения, Shell)
-  ActionShell       // UEFI Shell
+  ActionShell,      // UEFI Shell
+  ActionUsbScan,    // найти загрузочную USB-флешку
+  ActionUsbBoot,    // загрузить с выбранной USB-флешки
+  ActionRestart,    // перезагрузка (EfiResetCold)
+  ActionPowerOff    // выключение (EfiResetShutdown)
 } MENU_ACTION;
 
 typedef enum {
@@ -41,7 +45,9 @@ typedef enum {
   IconEdl,
   IconShell,
   IconBack,
-  IconInfo
+  IconInfo,
+  IconPower,
+  IconRestart
 } ICON_KIND;
 
 typedef struct {
@@ -99,6 +105,7 @@ typedef struct {
 EFI_STATUS ConfigLoad (IN EFI_HANDLE ImageHandle, OUT MENU_CONFIG *Cfg);
 EFI_STATUS ConfigSave (IN CONST MENU_CONFIG *Cfg);
 BOOLEAN    EspFileExists (IN CONST CHAR16 *Path);
+EFI_STATUS EspReadFile (IN CHAR16 *Path, IN UINTN MaxSize, OUT VOID **Buf, OUT UINTN *Size);
 VOID       ConfigDefaults (OUT MENU_CONFIG *Cfg);
 VOID       ConfigScanEspCustomEntries (IN OUT MENU_CONFIG *Cfg);
 VOID       ConfigApplyOrder (IN OUT MENU_CONFIG *Cfg);
@@ -139,6 +146,7 @@ BOOLEAN    PollTouch (IN CANVAS *C, OUT INTN *Tx, OUT INTN *Ty);
 BOOLEAN    HasTouchProtocol (VOID);
 VOID       DisableAllWatchdogs (VOID);
 VOID       RefreshBuiltinEntries (IN OUT MENU_CONFIG *Cfg);
+BOOLEAN    IsUsbHandle (IN EFI_HANDLE Handle);
 EFI_STATUS LaunchFvApp (IN EFI_HANDLE ImageHandle, IN EFI_GUID *FileGuid);
 EFI_STATUS EFIAPI BootMenuMain (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable);
 
